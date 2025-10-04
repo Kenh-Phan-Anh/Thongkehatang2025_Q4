@@ -1,0 +1,365 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Hệ thống thống kê hạ tầng</title>
+<style>
+body{font-family:sans-serif;margin:0;padding:0;background:#f2f2f2;color:#333;}
+header{background:#0077cc;color:#fff;padding:10px;text-align:center;}
+.container{display:flex;flex-wrap:wrap;padding:10px;}
+.sidebar{flex:1 1 200px;background:#fff;padding:10px;margin:5px;max-height:90vh;overflow-y:auto;border-radius:8px;box-shadow:0 0 5px rgba(0,0,0,0.2);}
+.main{flex:3 1 600px;background:#fff;padding:10px;margin:5px;border-radius:8px;box-shadow:0 0 5px rgba(0,0,0,0.2);max-height:90vh;overflow-y:auto;}
+input,select,button,textarea{margin:2px 0;padding:5px;width:100%;border-radius:4px;border:1px solid #ccc;box-sizing:border-box;}
+button{background:#0077cc;color:#fff;border:none;cursor:pointer;}
+button:hover{background:#005fa3;}
+.report-item{padding:5px;margin:3px 0;border-radius:4px;cursor:pointer;}
+.report-item.active{background:#0077cc;color:#fff;}
+.entry{display:flex;align-items:center;margin:5px 0;padding:5px;border:1px solid #ccc;border-radius:4px;background:#fafafa;}
+.entry .thumb{width:60px;height:60px;margin-right:5px;flex-shrink:0;background:#ddd;display:flex;align-items:center;justify-content:center;}
+.entry .thumb img{max-width:100%;max-height:100%;object-fit:cover;}
+.entry .meta{flex:1;}
+.upload-preview{display:inline-block;width:60px;height:60px;margin:2px;position:relative;}
+.upload-preview img{width:100%;height:100%;object-fit:cover;border-radius:4px;border:1px solid #ccc;}
+.small{font-size:12px;color:#555;}
+</style>
+</head>
+<body>
+<header><h1>Hệ thống thống kê hạ tầng</h1></header>
+<div class="container">
+<div class="sidebar">
+<h3>Bảng thống kê</h3>
+<input type="text" id="reportName" placeholder="Tên bảng mới">
+<button id="createReportBtn">Tạo bảng</button>
+<div id="reportsList"></div>
+<hr>
+<input type="text" id="search" placeholder="Tìm kiếm">
+<select id="filterStatus">
+  <option value="">Tất cả trạng thái</option>
+  <option value="Đang chờ xử lý">Đang chờ xử lý</option>
+  <option value="Đang xử lý">Đang xử lý</option>
+  <option value="Đã xử lý">Đã xử lý</option>
+  <option value="Không liên quan">Không liên quan</option>
+</select>
+<select id="sortBy">
+  <option value="newest">Mới nhất</option>
+  <option value="oldest">Cũ nhất</option>
+  <option value="route">Tên tuyến</option>
+</select>
+<button id="showStats">Thống kê nhanh</button>
+<div id="quickStats"></div>
+</div>
+
+<div class="main">
+<h3 id="activeReportTitle">Chọn bảng thống kê</h3>
+<div id="reportCount"></div>
+<hr>
+<label>Tên tuyến</label>
+<input type="text" id="fieldRoute">
+<label>Nội dung</label>
+<textarea id="fieldContent" rows="3"></textarea>
+<label>Trạng thái</label>
+<select id="fieldStatus">
+  <option value="Đang chờ xử lý">Đang chờ xử lý</option>
+  <option value="Đang xử lý">Đang xử lý</option>
+  <option value="Đã xử lý">Đã xử lý</option>
+  <option value="Không liên quan">Không liên quan</option>
+</select>
+<label>Ngày</label>
+<input type="datetime-local" id="fieldDate">
+<label>Hình ảnh/Video (tối đa 6)</label>
+<input type="file" id="fieldFiles" accept="image/*,video/*" multiple>
+<div id="previews"></div>
+<button id="addEntry">Thêm bản ghi</button>
+<button id="resetForm">Reset form</button>
+<button id="clearFiles">Xóa file</button>
+<button id="deleteAll">Xóa tất cả bản ghi</button>
+<hr>
+<h3>Bản ghi</h3>
+<div id="entriesList"></div>
+<hr>
+<button id="exportJson">Xuất JSON</button>
+<button id="importJsonBtn">Nhập JSON</button>
+<input type="file" id="importJson" accept="application/json" style="display:none">
+<button id="exportCsv">Xuất CSV</button>
+<button id="exportCsv2">Xuất CSV 2</button>
+<button id="downloadBackup">Tải backup</button>
+</div>
+</div>
+
+<script>
+/* =========================
+   IndexedDB setup
+========================= */
+const DB_NAME = "HATANG2025";
+const DB_VERSION = 1;
+let db;
+let activeReportId = null;
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    request.onupgradeneeded = (e) => {
+      db = e.target.result;
+      if(!db.objectStoreNames.contains('reports')){
+        const store = db.createObjectStore('reports', { keyPath: 'id', autoIncrement: true });
+        store.createIndex('name', 'name', { unique:true });
+      }
+    };
+    request.onsuccess = (e) => {db = e.target.result; resolve();};
+    request.onerror = (e) => reject(e);
+  });
+}
+
+function addReport(name) {
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction('reports','readwrite');
+    const store = tx.objectStore('reports');
+    store.add({name, entries:[]});
+    tx.oncomplete=()=>resolve();
+    tx.onerror=(e)=>reject(e);
+  });
+}
+
+function getReports() {
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction('reports','readonly');
+    const store = tx.objectStore('reports');
+    const request = store.getAll();
+    request.onsuccess=()=>resolve(request.result);
+    request.onerror=(e)=>reject(e);
+  });
+}
+
+function updateReport(report){
+  return new Promise((resolve,reject)=>{
+    const tx = db.transaction('reports','readwrite');
+    const store = tx.objectStore('reports');
+    store.put(report);
+    tx.oncomplete=()=>resolve();
+    tx.onerror=(e)=>reject(e);
+  });
+}
+
+/* =========================
+   UI Elements
+========================= */
+const reportsList = document.getElementById('reportsList');
+const createReportBtn = document.getElementById('createReportBtn');
+const reportNameInput = document.getElementById('reportName');
+const activeReportTitle = document.getElementById('activeReportTitle');
+const reportCount = document.getElementById('reportCount');
+const addEntryBtn = document.getElementById('addEntry');
+const entriesList = document.getElementById('entriesList');
+const fieldRoute = document.getElementById('fieldRoute');
+const fieldContent = document.getElementById('fieldContent');
+const fieldStatus = document.getElementById('fieldStatus');
+const fieldDate = document.getElementById('fieldDate');
+const fieldFiles = document.getElementById('fieldFiles');
+const previews = document.getElementById('previews');
+const clearFilesBtn = document.getElementById('clearFiles');
+const resetFormBtn = document.getElementById('resetForm');
+const deleteAllBtn = document.getElementById('deleteAll');
+const searchInput = document.getElementById('search');
+const filterStatus = document.getElementById('filterStatus');
+const sortBy = document.getElementById('sortBy');
+const quickStats = document.getElementById('quickStats');
+const exportJsonBtn = document.getElementById('exportJson');
+const importJsonBtn = document.getElementById('importJsonBtn');
+const importJson = document.getElementById('importJson');
+const exportCsvBtn = document.getElementById('exportCsv');
+const exportCsv2Btn = document.getElementById('exportCsv2');
+const downloadBackupBtn = document.getElementById('downloadBackup');
+
+/* =========================
+   Helpers
+========================= */
+function renderReports(reports){
+  reportsList.innerHTML = '';
+  reports.forEach(r=>{
+    const div = document.createElement('div');
+    div.className='report-item'+(r.id===activeReportId?' active':'');
+    div.textContent=r.name;
+    div.onclick=()=>{
+      activeReportId=r.id;
+      activeReportTitle.textContent=r.name;
+      renderReports(reports);
+      renderEntries();
+    };
+    reportsList.appendChild(div);
+  });
+}
+
+function readFiles(files){
+  previews.innerHTML='';
+  const maxFiles = 6;
+  Array.from(files).slice(0,maxFiles).forEach(file=>{
+    const reader = new FileReader();
+    reader.onload=(e)=>{
+      const url=e.target.result;
+      const div = document.createElement('div');
+      div.className='upload-preview';
+      if(file.type.startsWith('image')){
+        const img = document.createElement('img');
+        img.src=url;
+        div.appendChild(img);
+      }else{
+        div.textContent='Video';
+      }
+      previews.appendChild(div);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderEntries(){
+  if(!activeReportId){entriesList.innerHTML='Chọn bảng thống kê'; return;}
+  getReports().then(reports=>{
+    const report=reports.find(r=>r.id===activeReportId);
+    if(!report) return;
+    let entries=report.entries;
+
+    // filter
+    const statusFilter = filterStatus.value;
+    if(statusFilter) entries = entries.filter(e=>e.status===statusFilter);
+
+    const searchText = searchInput.value.toLowerCase();
+    if(searchText) entries = entries.filter(e=>e.route.toLowerCase().includes(searchText)||e.content.toLowerCase().includes(searchText));
+
+    // sort
+    if(sortBy.value==='newest') entries.sort((a,b)=>new Date(b.date)-new Date(a.date));
+    else if(sortBy.value==='oldest') entries.sort((a,b)=>new Date(a.date)-new Date(b.date));
+    else if(sortBy.value==='route') entries.sort((a,b)=>a.route.localeCompare(b.route));
+
+    reportCount.textContent=`(${entries.length} bản ghi)`;
+    entriesList.innerHTML='';
+    entries.forEach((e,i)=>{
+      const div = document.createElement('div');
+      div.className='entry';
+      div.innerHTML=`
+        <div class="thumb">${e.files && e.files[0]? `<img src="${e.files[0]}">`:'No Image'}</div>
+        <div class="meta">
+          <h3>${e.route}</h3>
+          <div class="small">${e.content}</div>
+          <div class="small">Trạng thái: ${e.status} | Ngày: ${new Date(e.date).toLocaleString()}</div>
+        </div>
+      `;
+      entriesList.appendChild(div);
+    });
+  });
+}
+
+function getActiveReport(){
+  return getReports().then(reports=>reports.find(r=>r.id===activeReportId));
+}
+
+/* =========================
+   Event Listeners
+========================= */
+createReportBtn.onclick=()=>{
+  const name=reportNameInput.value.trim();
+  if(!name) return alert('Nhập tên bảng');
+  addReport(name).then(()=>{
+    reportNameInput.value='';
+    loadReports();
+  });
+};
+
+function loadReports(){
+  getReports().then(reports=>{
+    if(!activeReportId && reports.length) activeReportId=reports[0].id;
+    renderReports(reports);
+    renderEntries();
+  });
+}
+
+addEntryBtn.onclick=()=>{
+  if(!activeReportId) return alert('Chọn bảng trước');
+  const route = fieldRoute.value.trim();
+  const content = fieldContent.value.trim();
+  const status = fieldStatus.value;
+  const date = fieldDate.value;
+  const files = Array.from(previews.querySelectorAll('img')).map(img=>img.src);
+
+  if(!route || !content) return alert('Nhập đủ tên tuyến và nội dung');
+  getActiveReport().then(report=>{
+    report.entries.push({route,content,status,date:date||new Date().toISOString(),files});
+    updateReport(report).then(()=>{renderEntries(); resetForm();});
+  });
+};
+
+fieldFiles.onchange=()=>{readFiles(fieldFiles.files);};
+clearFilesBtn.onclick=()=>{previews.innerHTML='';fieldFiles.value='';};
+resetFormBtn.onclick=()=>{resetForm();};
+function resetForm(){
+  fieldRoute.value='';fieldContent.value='';fieldStatus.value='Đang chờ xử lý';fieldDate.value='';previews.innerHTML='';fieldFiles.value='';
+}
+deleteAllBtn.onclick=()=>{
+  if(!activeReportId) return;
+  if(!confirm('Xóa tất cả bản ghi?')) return;
+  getActiveReport().then(report=>{
+    report.entries=[];
+    updateReport(report).then(()=>renderEntries());
+  });
+};
+searchInput.oninput=renderEntries;
+filterStatus.onchange=renderEntries;
+sortBy.onchange=renderEntries;
+document.getElementById('showStats').onclick=()=>{
+  getActiveReport().then(report=>{
+    if(!report) return;
+    const total=report.entries.length;
+    const waiting=report.entries.filter(e=>e.status==='Đang chờ xử lý').length;
+    const processing=report.entries.filter(e=>e.status==='Đang xử lý').length;
+    const done=report.entries.filter(e=>e.status==='Đã xử lý').length;
+    const unrelated=report.entries.filter(e=>e.status==='Không liên quan').length;
+    quickStats.innerHTML=`<div class="small">Tổng: ${total}, Chờ: ${waiting}, Xử lý: ${processing}, Đã xong: ${done}, Không liên quan: ${unrelated}</div>`;
+  });
+};
+
+exportJsonBtn.onclick=()=>{
+  getReports().then(reports=>{
+    const blob = new Blob([JSON.stringify(reports)],{type:'application/json'});
+    const url = URL.createObjectURL(blob);
+    const a=document.createElement('a');
+    a.href=url;a.download='backup_reports.json';a.click();
+  });
+};
+importJsonBtn.onclick=()=>{importJson.click();};
+importJson.onchange=(e)=>{
+  const file=e.target.files[0];
+  if(!file) return;
+  const reader=new FileReader();
+  reader.onload=(ev)=>{
+    try{
+      const data=JSON.parse(ev.target.result);
+      const tx = db.transaction('reports','readwrite');
+      const store = tx.objectStore('reports');
+      data.forEach(r=>store.put(r));
+      tx.oncomplete=()=>loadReports();
+    }catch(err){alert('File JSON không hợp lệ');}
+  };
+  reader.readAsText(file);
+};
+function exportCSV(entries){
+  const headers=['Tên tuyến','Nội dung','Trạng thái','Ngày','Số file'];
+  let csv=[headers.join(',')];
+  entries.forEach(e=>{
+    csv.push([e.route,e.content,e.status,new Date(e.date).toLocaleString(),e.files.length].map(v=>`"${v}"`).join(','));
+  });
+  const blob = new Blob([csv.join('\n')],{type:'text/csv'});
+  const url = URL.createObjectURL(blob);
+  const a=document.createElement('a');
+  a.href=url;a.download='report.csv';a.click();
+}
+exportCsvBtn.onclick=()=>{getActiveReport().then(report=>{if(report) exportCSV(report.entries);});};
+exportCsv2Btn.onclick=exportCsvBtn.onclick;
+downloadBackupBtn.onclick=exportJsonBtn.onclick;
+
+/* =========================
+   Init
+========================= */
+openDB().then(()=>loadReports());
+</script>
+</body>
+</html>
